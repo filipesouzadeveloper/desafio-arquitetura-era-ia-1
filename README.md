@@ -4,7 +4,11 @@
 
 ## Visão geral
 
-_Em construção: preenchida ao final da evolução (main)._
+O helpdesk usa IA em quatro features (classificar, sugerir resposta, relatório de temas, extrair dados do pedido). Nesta versão, a aplicação (FastAPI, `app/`) **não conhece nenhum provider**: pede **capacidades lógicas** (`helpdesk-classify`, `helpdesk-suggest`, `helpdesk-topics`, `helpdesk-extract`) a um **AI Gateway self-hosted** (LiteLLM, serviço `gateway`) com uma virtual key própria. Modelo físico, provider, credencial, preço, orçamento, limite, timeout, retry e fallback vivem em [gateway/config.yaml](gateway/config.yaml); trocar de modelo é editar esse arquivo e reiniciar só o gateway. O código que chama o gateway está num único componente, **`adapters.gateway`** ([app/helpdesk/adapters/gateway.py](app/helpdesk/adapters/gateway.py)), que só o ponto de composição (`main.py`) conhece. Cada feature tem o modo de execução que o seu contrato pede: F1 e F4 síncronas, F2 em streaming (SSE), F3 assíncrona (202 + consulta de status).
+
+**Quando um provider cai**, o gateway tenta o primário no máximo 2 vezes (1 retry com backoff, só para `5xx`/`429`; timeout não é repetido) e passa para o modelo equivalente do outro provider: as quatro features continuam respondendo, só com alguns segundos a mais. Se **nenhum modelo large** estiver disponível, F1, F2 e F3 respondem com o modelo mini (a saída de classify e topics é idêntica; a sugestão é mais curta, mas é revisada por um atendente), e a F4 **falha explicitamente com `503`**, porque o mini confunde o número do pedido com o da nota fiscal, e a extração alimenta trocas automáticas sem revisão humana. Nenhum cenário termina em 504 da borda.
+
+Serviços do compose: `provider-fake` (provider simulado), `edge` (borda, nginx), `app` (helpdesk), `gateway` (LiteLLM), `gateway-db` (Postgres das virtual keys, [ADR 0009](docs/adr/0009-servico-gateway-db.md)) e `gateway-init` (cria as chaves e termina, [ADR 0010](docs/adr/0010-servico-gateway-init.md)).
 
 ## Diagnóstico da v1
 
@@ -147,6 +151,10 @@ docker compose up -d --build --wait
 curl -s localhost:8000/health
 ```
 
+Sobe os 6 serviços (a primeira vez leva ~1 min, por causa da imagem do LiteLLM e das migrações do banco). O `gateway-init` cria as virtual keys e termina com `Exited (0)`; é esperado. Portas no host: `8000` (borda, a entrada oficial), `8090` (provider simulado e `/admin`), `4000` (gateway, usado no roteiro de governança).
+
+Para recomeçar do zero (zera chaves e gastos do gateway): `docker compose down -v && docker compose up -d --build --wait`.
+
 ### Testes de caracterização
 
 Exercitam as 4 features pela borda (`localhost:8000`) e fixam o corpo das respostas da v1-coupled (inclusive um erro de entrada por feature). Antes de rodar, a suíte chama `POST localhost:8090/admin/reset`.
@@ -226,9 +234,30 @@ Leitura: **nenhum componente tem abstração** (A = 0 em todos), então todo o s
 | schemas | 5 | 0 | 0.00 | 0.00 | 1.00 |
 | suggestion | 1 | 2 | 0.67 | 0.00 | 0.33 |
 
-Leitura: `llm` (D = 0,80) se dividiu em **`ports`**, o contrato abstrato e estável no topo da Main Sequence (A = 1, I = 0), e **`adapters.gateway`**, o detalhe concreto que só a composição conhece (Ca = 1). `config` (D = 1,00) **deixou de existir**: o ambiente é lido no ponto de composição e cada componente recebe o que precisa por injeção (ver as revisões em [docs/refactoring-plan.md](docs/refactoring-plan.md)). As features perderam o acoplamento com provider e configuração (Ce = 2: `ports` e `schemas`). Resta `schemas` na zona de dor, a ser declarado como estável por natureza no ADR da métrica.
+Leitura: `llm` (D = 0,80) se dividiu em **`ports`**, o contrato abstrato e estável no topo da Main Sequence (A = 1, I = 0), e **`adapters.gateway`**, o detalhe concreto que só a composição conhece (Ca = 1). `config` (D = 1,00) **deixou de existir**: o ambiente é lido no ponto de composição e cada componente recebe o que precisa por injeção (ver as revisões em [docs/refactoring-plan.md](docs/refactoring-plan.md)). As features perderam o acoplamento com provider e configuração (Ce = 2: `ports` e `schemas`). `tickets` virou `adapters.tickets_file`, atrás da porta `TicketSource`.
 
-_A leitura da main é completada nas próximas fases._
+### main
+
+![A × I — main](metrics/results/main.png)
+
+| component | Ca | Ce | I | A | D |
+|---|---|---|---|---|---|
+| adapters.gateway | 1 | 1 | 0.50 | 0.00 | 0.50 |
+| adapters.tickets_file | 1 | 1 | 0.50 | 0.00 | 0.50 |
+| classification | 1 | 2 | 0.67 | 0.00 | 0.33 |
+| extraction | 1 | 2 | 0.67 | 0.00 | 0.33 |
+| main | 0 | 8 | 1.00 | 0.00 | 0.00 |
+| ports | 7 | 0 | 0.00 | 0.67 | 0.33 |
+| report | 1 | 2 | 0.67 | 0.00 | 0.33 |
+| schemas | 5 | 0 | 0.00 | 0.00 | 1.00 |
+| suggestion | 1 | 2 | 0.67 | 0.00 | 0.33 |
+
+Leitura: os modos de execução (SSE na F2, Request-Reply assíncrono na F3) entraram **sem nenhum componente novo na zona de dor**: a orquestração assíncrona ficou dentro da própria feature (`report`), e o streaming virou um método da porta (`LLMGateway.stream`). `ports` passou de A = 1,00 para 0,67 porque agora também declara o erro do contrato (`GatewayUnavailable`, uma classe concreta), e continua perto da Main Sequence (D = 0,33). `main` ganhou uma dependência (`ports`, para transformar `GatewayUnavailable` em `503`).
+
+### Exceções declaradas
+
+- **`schemas`** (D = 1,00 nas três versões): tipos de valor do contrato HTTP (pydantic), sem comportamento nem dependência volátil, que só mudam quando o contrato das features muda. Declarado estável por natureza no [ADR 0007](docs/adr/0007-leitura-da-metrica.md).
+- O componente que chama o gateway (`adapters.gateway`) e as features **não** são exceção: estão fora da zona de dor pela estrutura. `config` foi avaliado e rejeitado como exceção (Revisão 1 do plano).
 
 ## Tabela de capacidades
 
@@ -260,7 +289,7 @@ Com os **dois providers inteiros** em `error_500` (sem nenhum destino): F1, F2 e
 
 ## Fluxos
 
-Decisões e justificativas no [ADR de execução](docs/adr/). Todos os comandos são pela borda (`localhost:8000`).
+Decisões e justificativas no [ADR 0004: modo de execução](docs/adr/0004-modo-de-execucao-por-feature.md). Todos os comandos são pela borda (`localhost:8000`).
 
 | Feature | Modo | Como consumir |
 |---|---|---|
@@ -390,4 +419,17 @@ Resultado observado: orçamento `200, 429, 429` (`"Budget has been exceeded! ...
 
 ## Mapa de decisões
 
-_Em construção._
+| ADR | Nível | Resumo |
+|---|---|---|
+| [0001](docs/adr/0001-politica-de-providers-e-teto-de-gasto.md) | corporativa | Modelos de IA só via gateway da empresa (credenciais fora das aplicações, provider com equivalente em outro provider) e teto mensal de US$ 50 para o helpdesk |
+| [0002](docs/adr/0002-ai-gateway-litellm.md) | solução | LiteLLM Proxy self-hosted entre a aplicação e os providers; onde mora cada mecanismo |
+| [0003](docs/adr/0003-capacidades-logicas.md) | solução | Uma capacidade lógica por feature, mapeada para modelos físicos no gateway (troca por configuração) |
+| [0004](docs/adr/0004-modo-de-execucao-por-feature.md) | solução | Modo de execução por feature: F1 e F4 síncronas, F2 streaming (SSE), F3 Asynchronous Request-Reply |
+| [0005](docs/adr/0005-resiliencia-e-fallback.md) | solução | Timeout, 1 retry com backoff e fallback técnico no gateway; mini aceito em F1/F2/F3 e recusado na F4, com a evidência |
+| [0006](docs/adr/0006-governanca-de-chaves.md) | solução | Virtual key por consumidor: app com teto mensal, chave demo com orçamento e chave demo com limite de requisições |
+| [0007](docs/adr/0007-leitura-da-metrica.md) | software | Régua fixa da Main Sequence, leitura das três medições e `schemas` como estável por natureza |
+| [0008](docs/adr/0008-portas-e-adaptadores.md) | software | Portas (`LLMGateway`, `TicketSource`) e adaptadores, com injeção no ponto de composição (`main.py`) |
+| [0009](docs/adr/0009-servico-gateway-db.md) | solução | Serviço `gateway-db` (Postgres), exigido para virtual keys, orçamentos e limites |
+| [0010](docs/adr/0010-servico-gateway-init.md) | software | Serviço one-shot `gateway-init`, que cria as chaves sem passo manual |
+
+Plano de refatoração, piloto, revisões e handoff para o agente: [docs/refactoring-plan.md](docs/refactoring-plan.md).
