@@ -222,11 +222,31 @@ _A leitura da main é completada nas próximas fases._
 
 ## Tabela de capacidades
 
-_Em construção._
+A aplicação conhece **só os nomes lógicos** (coluna 1); o resto vive em [gateway/config.yaml](gateway/config.yaml). Resiliência no gateway (LiteLLM): timeout explícito por tentativa, **1 retry** com backoff exponencial (0,5 s, 1 s, … + até 0,75 s de jitter, ou o `Retry-After` do provider) para `500`/`503`/`429`, **sem retry em timeout** (vai direto ao próximo destino), e fallback em ordem. Na aplicação, o SDK tem `max_retries=0` (os retries não se multiplicam) e cada feature tem seu timeout de chamada ao gateway.
+
+| Capacidade lógica | Feature | Modelo primário | Fallback técnico (outro provider) | Política com modelo fraco | Máx. de tentativas por destino |
+|---|---|---|---|---|---|
+| `helpdesk-classify` | F1 classificar | `gpt-fake-large` (openai) | `claude-fake-large` (anthropic) | **Aceita**: `gpt-fake-mini` | primário 2, fallback técnico 2, fraco 2 (timeout: 1 por destino) |
+| `helpdesk-suggest` | F2 sugerir | `claude-fake-large` (anthropic) | `gpt-fake-large` (openai) | **Aceita**: `claude-fake-mini` | primário 2, fallback técnico 2, fraco 2 (timeout: 1 por destino) |
+| `helpdesk-topics` | F3 relatório | `claude-fake-large` (anthropic) | `gpt-fake-large` (openai) | **Aceita**: `claude-fake-mini` | primário 2, fallback técnico 2, fraco 2 (timeout: 1 por destino), por lote |
+| `helpdesk-extract` | F4 extrair | `gpt-fake-large` (openai) | `claude-fake-large` (anthropic) | **Não aceita** (falha explícita) | primário 2, fallback técnico 2 (timeout: 1 por destino) |
+
+Timeouts por tentativa no gateway: 5 s (classify, extract), 25 s (suggest sem streaming, topics por lote). Timeout da chamada da aplicação ao gateway: 13 s em F1 e F4 (síncronas, respondem ou falham em até 15 s).
+
+Evidência (`/admin/calls`, pela borda), com `openai/gpt-fake-large` em `error_500`, F1: `gpt-fake-large 500`, `gpt-fake-large 500` (+1,2 s de backoff), `claude-fake-large 200`; resposta `200` em 3,8 s. Com o primário em `timeout`: `gpt-fake-large` (pendurado, abandonado aos 5 s), `claude-fake-large 200`; resposta `200` em 6,6 s. Com `error_429`: 2 tentativas respeitando `Retry-After: 2`, depois `claude-fake-large 200`; `200` em 6,3 s.
 
 ## Tabela de fallback
 
-_Em construção._
+O que acontece quando **não há modelo large disponível** (`gpt-fake-large` e `claude-fake-large` em `error_500`):
+
+| Feature | Comportamento | Resposta | Evidência em `/admin/calls` |
+|---|---|---|---|
+| F1 classificar | Responde com o mini (saída de classify idêntica à do large) | `200` com `{"ticket_id","category","priority"}` | 2× `gpt-fake-large 500`, 2× `claude-fake-large 500`, `gpt-fake-mini 200` |
+| F2 sugerir | Responde com o mini (texto mais curto: ~1.100 contra ~2.450 caracteres; o atendente revisa antes de enviar) | `200` com a sugestão do mini | 2× `claude-fake-large 500`, 2× `gpt-fake-large 500`, `claude-fake-mini 200` |
+| F3 relatório | Usa o mini nos lotes (saída de topics idêntica à do large) | relatório completo | por lote: 2× `claude-fake-large 500`, 2× `gpt-fake-large 500`, `claude-fake-mini 200` |
+| F4 extrair | **Falha explicitamente**: o mini troca o número do pedido pelo da nota fiscal, e o resultado alimenta trocas automáticas sem revisão humana | `503` `{"detail": "A capacidade helpdesk-extract está indisponível (gateway respondeu 500)"}` | 2× `gpt-fake-large 500`, 2× `claude-fake-large 500`, **nenhuma** chamada a mini |
+
+Com os **dois providers inteiros** em `error_500` (sem nenhum destino), F1 e F4 respondem `503` com motivo (F1 em ~8 s, depois de 2 tentativas em cada um dos 3 destinos).
 
 ## Fluxos
 
@@ -234,11 +254,62 @@ _Em construção._
 
 ## Troca de modelo
 
-_Em construção._
+Arquivo: [gateway/config.yaml](gateway/config.yaml). Cada capacidade aponta para um modelo físico por uma âncora YAML (`*gpt-large`, `*gpt-mini`, `*claude-large`, `*claude-mini`), que carrega provider, URL, credencial e preço.
+
+1. Na capacidade desejada, troque a âncora. Exemplo, F1 passa a usar o large da Anthropic:
+
+   ```yaml
+     - model_name: helpdesk-classify
+       litellm_params: {<<: *claude-large, timeout: 5}   # antes: *gpt-large
+   ```
+
+2. Reinicie **só o gateway** (a aplicação não é reconstruída nem reiniciada):
+
+   ```bash
+   docker compose restart gateway
+   ```
+
+3. Confira: a próxima chamada aparece em `/admin/calls` com o novo modelo.
+
+   ```bash
+   curl -s -X POST localhost:8000/tickets/classification -H "Content-Type: application/json" \
+     -d '{"ticket_id":"TK-1","text":"Fui cobrado duas vezes"}'
+   curl -s "localhost:8090/admin/calls?last=1"
+   docker compose ps app   # o app não foi reiniciado
+   ```
+
+Verificado: antes `openai gpt-fake-large classify`; depois de editar e rodar `docker compose restart gateway` (~18 s até ficar saudável), `anthropic claude-fake-large classify`, com o `StartedAt` do container `app` inalterado.
 
 ## Roteiro de governança
 
-_Em construção._
+O gateway expõe a porta `4000` no host. O `gateway-init` cria, sem passo manual, além da chave da aplicação (`HELPDESK_APP_KEY`, teto de US$ 50 a cada 30 dias), duas chaves de demonstração (valores no `.env.example`):
+
+- `sk-demo-budget-0001`: orçamento `max_budget` de US$ 0,0001 (uma chamada de classify no `gpt-fake-large` custa ~US$ 0,000135);
+- `sk-demo-rpm-0001`: limite de **2 requisições por minuto** (`rpm_limit`).
+
+```bash
+curl -s -X POST localhost:8090/admin/reset
+
+# 1) Orçamento: a 1a chamada passa e estoura o orçamento; as seguintes são recusadas (429 budget_exceeded)
+for i in 1 2 3; do
+  curl -s -o /dev/null -w "orcamento req $i: %{http_code}\n" localhost:4000/v1/chat/completions \
+    -H "Authorization: Bearer sk-demo-budget-0001" -H "Content-Type: application/json" \
+    -d '{"model":"helpdesk-classify","messages":[{"role":"user","content":"TASK: classify\nFui cobrado duas vezes"}]}'
+done
+curl -s "localhost:8090/admin/calls?last=50" | grep -o '"id"' | wc -l    # 1 chamada no provider
+
+# 2) Limite de requisições: as 2 primeiras passam; a 3a e a 4a são recusadas (429 rate limit)
+for i in 1 2 3 4; do
+  curl -s -o /dev/null -w "rpm req $i: %{http_code}\n" localhost:4000/v1/chat/completions \
+    -H "Authorization: Bearer sk-demo-rpm-0001" -H "Content-Type: application/json" \
+    -d '{"model":"helpdesk-classify","messages":[{"role":"user","content":"TASK: classify\nFui cobrado duas vezes"}]}'
+done
+curl -s "localhost:8090/admin/calls?last=50" | grep -o '"id"' | wc -l    # 3 chamadas no provider (1 + 2)
+```
+
+Resultado observado: orçamento `200, 429, 429` (`"Budget has been exceeded! ... Max budget: 0.0001"`) com `/admin/calls` parado em 1; limite `200, 200, 429, 429` (`"Rate limit exceeded ... Limit type: requests. Current limit: 2"`) com `/admin/calls` parado em 3. As recusas acontecem no gateway, antes de qualquer chamada ao provider.
+
+> O orçamento da chave de demonstração é consumido uma vez: rodando o roteiro de novo, a 1a chamada também é recusada (o gasto fica guardado no gateway). Para recomeçar do zero: `docker compose down -v && docker compose up -d --build --wait`. O limite por minuto se renova a cada minuto.
 
 ## Mapa de decisões
 

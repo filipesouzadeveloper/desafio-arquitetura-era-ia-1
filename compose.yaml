@@ -58,6 +58,8 @@ services:
     environment:
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
       HELPDESK_APP_KEY: ${HELPDESK_APP_KEY}
+      DEMO_BUDGET_KEY: ${DEMO_BUDGET_KEY}
+      DEMO_RPM_KEY: ${DEMO_RPM_KEY}
     volumes:
       - ./gateway/init-keys.sh:/init-keys.sh:ro
     depends_on:

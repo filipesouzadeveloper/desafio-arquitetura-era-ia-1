@@ -1,33 +1,92 @@
-# AI Gateway (LiteLLM Proxy). A aplicação só conhece os nomes lógicos (model_name);
-# o modelo físico, o provider e a credencial de cada capacidade vivem aqui.
+# AI Gateway (LiteLLM Proxy). A aplicação só conhece os nomes lógicos (model_name) das
+# capacidades; o modelo físico, o provider, a credencial e o preço vivem aqui.
 #
-# Trocar o modelo físico de uma capacidade: altere `litellm_params.model` (e, se mudar
-# de provider, `api_base`/`api_key`) e rode `docker compose restart gateway`.
+# TROCA DE MODELO: na capacidade desejada, troque a âncora do destino (ex.: `<<: *gpt-large`
+# por `<<: *gpt-mini`) e rode `docker compose restart gateway`. A aplicação não muda.
 
+# --- Modelos físicos (âncoras YAML): conexão, credencial e preço (US$/token, README do provider)
+x-gpt-large: &gpt-large
+  model: openai/gpt-fake-large
+  api_base: http://provider-fake:8090/openai/v1
+  api_key: os.environ/FAKE_OPENAI_KEY
+  input_cost_per_token: 0.0000025
+  output_cost_per_token: 0.00001
+x-gpt-mini: &gpt-mini
+  model: openai/gpt-fake-mini
+  api_base: http://provider-fake:8090/openai/v1
+  api_key: os.environ/FAKE_OPENAI_KEY
+  input_cost_per_token: 0.00000015
+  output_cost_per_token: 0.0000006
+x-claude-large: &claude-large
+  model: anthropic/claude-fake-large
+  api_base: http://provider-fake:8090/anthropic
+  api_key: os.environ/FAKE_ANTHROPIC_KEY
+  input_cost_per_token: 0.000003
+  output_cost_per_token: 0.000015
+x-claude-mini: &claude-mini
+  model: anthropic/claude-fake-mini
+  api_base: http://provider-fake:8090/anthropic
+  api_key: os.environ/FAKE_ANTHROPIC_KEY
+  input_cost_per_token: 0.0000008
+  output_cost_per_token: 0.000004
+
+# --- Capacidades lógicas
+# <capacidade>        destino primário
+# <capacidade>-alt    fallback técnico: modelo equivalente no OUTRO provider
+# <capacidade>-weak   fallback com modelo fraco (mini), só onde o ADR de fallback permite
+# timeout: limite por tentativa, derivado do orçamento de latência de cada feature.
 model_list:
+  # F1 classificar: saída curta (~1 s no large). Mini aceito (saída idêntica).
   - model_name: helpdesk-classify
-    litellm_params:
-      model: openai/gpt-fake-large
-      api_base: http://provider-fake:8090/openai/v1
-      api_key: os.environ/FAKE_OPENAI_KEY
+    litellm_params: {<<: *gpt-large, timeout: 5}
+  - model_name: helpdesk-classify-alt
+    litellm_params: {<<: *claude-large, timeout: 5}
+  - model_name: helpdesk-classify-weak
+    litellm_params: {<<: *gpt-mini, timeout: 5}
 
+  # F4 extrair: saída curta (~1 s no large). SEM mini: o mini erra o pedido (ADR de fallback).
   - model_name: helpdesk-extract
-    litellm_params:
-      model: openai/gpt-fake-large
-      api_base: http://provider-fake:8090/openai/v1
-      api_key: os.environ/FAKE_OPENAI_KEY
+    litellm_params: {<<: *gpt-large, timeout: 5}
+  - model_name: helpdesk-extract-alt
+    litellm_params: {<<: *claude-large, timeout: 5}
 
+  # F2 sugerir: saída longa (~16 s no large sem streaming). Mini aceito (texto mais curto).
   - model_name: helpdesk-suggest
-    litellm_params:
-      model: anthropic/claude-fake-large
-      api_base: http://provider-fake:8090/anthropic
-      api_key: os.environ/FAKE_ANTHROPIC_KEY
+    litellm_params: {<<: *claude-large, timeout: 25, stream_timeout: 5}
+  - model_name: helpdesk-suggest-alt
+    litellm_params: {<<: *gpt-large, timeout: 25, stream_timeout: 5}
+  - model_name: helpdesk-suggest-weak
+    litellm_params: {<<: *claude-mini, timeout: 25, stream_timeout: 5}
 
+  # F3 temas: lote de 150 tickets (~10 s no large). Mini aceito (saída idêntica).
   - model_name: helpdesk-topics
-    litellm_params:
-      model: anthropic/claude-fake-large
-      api_base: http://provider-fake:8090/anthropic
-      api_key: os.environ/FAKE_ANTHROPIC_KEY
+    litellm_params: {<<: *claude-large, timeout: 25}
+  - model_name: helpdesk-topics-alt
+    litellm_params: {<<: *gpt-large, timeout: 25}
+  - model_name: helpdesk-topics-weak
+    litellm_params: {<<: *claude-mini, timeout: 25}
+
+router_settings:
+  # Fallback em ordem: primário -> equivalente no outro provider -> mini (se permitido).
+  fallbacks:
+    - helpdesk-classify: [helpdesk-classify-alt, helpdesk-classify-weak]
+    - helpdesk-extract: [helpdesk-extract-alt]
+    - helpdesk-suggest: [helpdesk-suggest-alt, helpdesk-suggest-weak]
+    - helpdesk-topics: [helpdesk-topics-alt, helpdesk-topics-weak]
+  # Retry só para falhas transitórias (1 retry = no máximo 2 tentativas por destino), com
+  # backoff exponencial (0,5 s, 1 s, ... + jitter até 0,75 s)
+  # ou o Retry-After do provider. Timeout não é repetido: vai direto para o fallback.
+  # Com 3 destinos, o pior caso (todos em 500) cabe no orçamento de 15 s das features síncronas.
+  retry_policy:
+    InternalServerErrorRetries: 1
+    ServiceUnavailableErrorRetries: 1
+    RateLimitErrorRetries: 1
+    TimeoutErrorRetries: 0
+    BadRequestErrorRetries: 0
+    AuthenticationErrorRetries: 0
+    ContentPolicyViolationErrorRetries: 0
+  # Sem "cooldown" (circuit breaker fora de escopo): cada requisição tenta o primário.
+  disable_cooldowns: true
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
