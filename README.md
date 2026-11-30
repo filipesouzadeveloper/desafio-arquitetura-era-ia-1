@@ -8,11 +8,17 @@ O helpdesk usa IA em quatro features (classificar, sugerir resposta, relatório 
 
 **Quando um provider cai**, o gateway tenta o primário no máximo 2 vezes (1 retry com backoff, só para `5xx`/`429`; timeout não é repetido) e passa para o modelo equivalente do outro provider: as quatro features continuam respondendo, só com alguns segundos a mais. Se **nenhum modelo large** estiver disponível, F1, F2 e F3 respondem com o modelo mini (a saída de classify e topics é idêntica; a sugestão é mais curta, mas é revisada por um atendente), e a F4 **falha explicitamente com `503`**, porque o mini confunde o número do pedido com o da nota fiscal, e a extração alimenta trocas automáticas sem revisão humana. Nenhum cenário termina em 504 da borda.
 
-Serviços do compose: `provider-fake` (provider simulado), `edge` (borda, nginx), `app` (helpdesk), `gateway` (LiteLLM), `gateway-db` (Postgres das virtual keys, [ADR 0009](docs/adr/0009-servico-gateway-db.md)) e `gateway-init` (cria as chaves e termina, [ADR 0010](docs/adr/0010-servico-gateway-init.md)).
-
 ## Diagnóstico da v1
 
-Ambiente: `cp .env.example .env && docker compose up -d --build --wait`, aplicação exatamente como recebida (`app/` do repositório base). Todas as chamadas às features passam pela borda (`localhost:8000`). Antes de cada cenário: `curl -s -X POST localhost:8090/admin/reset`.
+**Tudo nesta seção se refere à tag `v1-coupled`**, a aplicação exatamente como recebida (`app/` idêntico ao do repositório base). Para reproduzir:
+
+```bash
+git checkout v1-coupled
+cp .env.example .env
+docker compose up -d --build --wait
+```
+
+Todas as chamadas às features passam pela borda (`localhost:8000`). Antes de cada cenário: `curl -s -X POST localhost:8090/admin/reset`. Os trechos de código citados apontam para os arquivos **nessa tag**: na `main`, `llm.py` e `config.py` não existem mais (ver [docs/refactoring-plan.md](docs/refactoring-plan.md)). Para voltar: `git checkout main`.
 
 Valores padrão dos SDKs instalados na imagem (medidos com `docker compose exec app python -c "from openai._constants import DEFAULT_TIMEOUT, DEFAULT_MAX_RETRIES; print(DEFAULT_TIMEOUT, DEFAULT_MAX_RETRIES)"`, idem para `anthropic`):
 
@@ -41,8 +47,8 @@ curl -s "localhost:8090/admin/calls?last=100"
 - Cada lote de 150 tickets leva cerca de 9,8 s no `claude-fake-large`. O mês tem 5.000 tickets, ou seja, 34 lotes: cerca de **5,5 min** em sequência. Projeção: cerca de 226 mil tokens de entrada e 12 mil de saída, aproximadamente US$ 0,86 pela tabela de preços, pagos por um relatório que nunca é entregue.
 
 **Causa em `app/`**
-- `app/helpdesk/report.py:15-18`: um laço **sequencial** chama `llm.call_anthropic` lote a lote, dentro da própria requisição HTTP. O tempo total (cerca de 5,5 min) passa muito dos 30 s da borda.
-- `app/helpdesk/main.py:30-32`: a rota `POST /reports/topics` é síncrona (`def`) e só responde no fim. Como o FastAPI executa o handler numa thread do pool, o 504 da borda **não cancela** o trabalho: a thread segue até o último lote ("desistir não é cancelar").
+- [`app/helpdesk/report.py:15-18`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/report.py#L15-L18): um laço **sequencial** chama `llm.call_anthropic` lote a lote, dentro da própria requisição HTTP. O tempo total (cerca de 5,5 min) passa muito dos 30 s da borda.
+- [`app/helpdesk/main.py:30-32`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/main.py#L30-L32): a rota `POST /reports/topics` é síncrona (`def`) e só responde no fim. Como o FastAPI executa o handler numa thread do pool, o 504 da borda **não cancela** o trabalho: a thread segue até o último lote ("desistir não é cancelar").
 
 ### Dor 2: o atendente olha uma tela parada esperando a sugestão
 
@@ -58,8 +64,8 @@ curl -s "localhost:8090/admin/calls?last=1"
 - `/admin/calls`: 1 chamada `anthropic / claude-fake-large / suggest`, `stream: false`, 606 tokens de saída, `duration_ms: 15951`. O provider gera a 40 tokens/s, e a aplicação espera a geração completa antes de responder.
 
 **Causa em `app/`**
-- `app/helpdesk/llm.py:20-26` (`call_anthropic`): `messages.create` é chamado **sem streaming** e devolve só o texto completo.
-- `app/helpdesk/suggestion.py:6` e `app/helpdesk/main.py:20-22`: a feature e a rota devolvem um JSON único (`ReplySuggestion`), sem forma de entregar o texto aos poucos. Com uma resposta mais longa ou um provider em `slow`, os mesmos 30 s da borda viram 504.
+- [`app/helpdesk/llm.py:20-26`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/llm.py#L20-L26) (`call_anthropic`): `messages.create` é chamado **sem streaming** e devolve só o texto completo.
+- [`app/helpdesk/suggestion.py:6`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/suggestion.py#L6) e [`app/helpdesk/main.py:20-22`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/main.py#L20-L22): a feature e a rota devolvem um JSON único (`ReplySuggestion`), sem forma de entregar o texto aos poucos. Com uma resposta mais longa ou um provider em `slow`, os mesmos 30 s da borda viram 504.
 
 ### Dor 3: um provider fora do ar ou travado derruba parte do helpdesk
 
@@ -97,8 +103,8 @@ curl -s -X POST localhost:8090/admin/failures -H "Content-Type: application/json
 Em `/admin/calls`, as chamadas `suggest` e `topics` ficaram com `duration_ms: null` (penduradas). A aplicação continua esperando até 600 s por tentativa, com até 3 tentativas, e prende uma thread do pool por requisição. Com tráfego, o pool se esgota e o helpdesk inteiro para.
 
 **Causa em `app/`**
-- `app/helpdesk/llm.py:8-9`: os clientes são criados sem `timeout` nem `max_retries`, então valem os padrões (600 s, 2 retries) e não existe orçamento de latência.
-- `app/helpdesk/suggestion.py:6`, `app/helpdesk/report.py:18`, `app/helpdesk/classification.py:11` e `app/helpdesk/extraction.py:12`: cada feature está **amarrada a um provider** (`call_anthropic` ou `call_openai`), sem fallback para o destino equivalente do outro.
+- [`app/helpdesk/llm.py:8-9`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/llm.py#L8-L9): os clientes são criados sem `timeout` nem `max_retries`, então valem os padrões (600 s, 2 retries) e não existe orçamento de latência.
+- [`app/helpdesk/suggestion.py:6`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/suggestion.py#L6), [`app/helpdesk/report.py:18`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/report.py#L18), [`app/helpdesk/classification.py:11`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/classification.py#L11) e [`app/helpdesk/extraction.py:12`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/extraction.py#L12): cada feature está **amarrada a um provider** (`call_anthropic` ou `call_openai`), sem fallback para o destino equivalente do outro.
 - As exceções do SDK não são tratadas e viram um `500` genérico, sem motivo para o cliente.
 
 ### Dor 4: trocar o modelo de uma feature exige mudar código e reconstruir
@@ -122,9 +128,9 @@ git checkout -- app/helpdesk/config.py && docker compose up -d --build --wait ap
 | Revertido e reconstruído | `gpt-fake-large` |
 
 **Causa em `app/`**
-- `app/helpdesk/config.py:10-13`: os nomes dos **modelos físicos** estão fixos no código, um por feature.
-- `app/helpdesk/config.py:3-7`: credenciais e base URLs dos providers ficam na própria aplicação (`FAKE_OPENAI_KEY` e `FAKE_ANTHROPIC_KEY` chegam por `env_file: .env` no `compose.yaml`).
-- `app/helpdesk/llm.py`: o formato de cada API (Chat Completions × Messages) está no código. Trocar de provider muda a função chamada, não só o nome do modelo.
+- [`app/helpdesk/config.py:10-13`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/config.py#L10-L13): os nomes dos **modelos físicos** estão fixos no código, um por feature.
+- [`app/helpdesk/config.py:3-7`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/config.py#L3-L7): credenciais e base URLs dos providers ficam na própria aplicação (`FAKE_OPENAI_KEY` e `FAKE_ANTHROPIC_KEY` chegam por `env_file: .env` no `compose.yaml`).
+- [`app/helpdesk/llm.py`](https://github.com/filipesouzadeveloper/desafio-arquitetura-era-ia-1/blob/v1-coupled/app/helpdesk/llm.py): o formato de cada API (Chat Completions × Messages) está no código. Trocar de provider muda a função chamada, não só o nome do modelo.
 
 ### Achado complementar: o modelo barato não é tão bom
 
@@ -159,6 +165,8 @@ cp .env.example .env
 docker compose up -d --build --wait
 curl -s localhost:8000/health
 ```
+
+Serviços do compose: `provider-fake` (provider simulado), `edge` (borda, nginx), `app` (helpdesk), `gateway` (LiteLLM), `gateway-db` (Postgres das virtual keys, [ADR 0009](docs/adr/0009-servico-gateway-db.md)) e `gateway-init` (cria as chaves e termina, [ADR 0010](docs/adr/0010-servico-gateway-init.md)).
 
 Sobe os 6 serviços (a primeira vez leva ~1 min, por causa da imagem do LiteLLM e das migrações do banco). O `gateway-init` cria as virtual keys e termina com `Exited (0)`; é esperado. Portas no host: `8000` (borda, a entrada oficial), `8090` (provider simulado e `/admin`), `4000` (gateway, usado no roteiro de governança).
 
@@ -266,7 +274,7 @@ Leitura: os modos de execução (SSE na F2, Request-Reply assíncrono na F3) ent
 ### Exceções declaradas
 
 - **`schemas`** (D = 1,00 nas três versões): tipos de valor do contrato HTTP (pydantic), sem comportamento nem dependência volátil, que só mudam quando o contrato das features muda. Declarado estável por natureza no [ADR 0007](docs/adr/0007-leitura-da-metrica.md).
-- O componente que chama o gateway (`adapters.gateway`) e as features **não** são exceção: estão fora da zona de dor pela estrutura. `config` foi avaliado e rejeitado como exceção (Revisão 1 do plano).
+- O componente que chama o gateway (`adapters.gateway`) e as features **não** são exceção: estão fora da zona de dor pela estrutura. `config` foi avaliado e rejeitado como exceção (Revisão 1 do plano). Transparência: `adapters.tickets_file` está fora da zona porque herda explicitamente da porta `TicketSource`; sem essa herança, cairia nela. O [ADR 0007](docs/adr/0007-leitura-da-metrica.md) explica por que a herança existe e por que, mesmo na zona, esse adaptador não seria dor real.
 
 ## Tabela de capacidades
 
@@ -342,19 +350,33 @@ A aplicação espera o primeiro trecho antes de responder: se nenhum destino do 
 ### F3: Asynchronous Request-Reply
 
 ```bash
-curl -si -X POST localhost:8000/reports/topics -H "Content-Type: application/json" \
-  -d '{"start": "2026-08-01", "end": "2026-08-31"}'
-# HTTP/1.1 202 Accepted
-# location: /reports/topics/status/02c67d27e988
-# retry-after: 5
-# {"id":"02c67d27e988","state":"pending"}
+# 1) Pede o relatório do mês e guarda a URL de status (header Location do 202)
+STATUS=$(curl -s -o /dev/null -D - -X POST localhost:8000/reports/topics -H "Content-Type: application/json" \
+  -d '{"start": "2026-08-01", "end": "2026-08-31"}' | tr -d '\r' | awk 'tolower($1)=="location:" {print $2}')
+echo "$STATUS"
 
-curl -si localhost:8000/reports/topics/status/02c67d27e988
-# 200 {"state":"running","progress":"2400/5000"}         (pending | running | failed, este com "reason")
-# 303 See Other, location: /reports/topics/02c67d27e988   (quando done)
+# 2) Consulta o estado (repita a cada Retry-After segundos)
+curl -si "localhost:8000$STATUS"
 
-curl -s localhost:8000/reports/topics/02c67d27e988
-# 200 {"start":"2026-08-01","end":"2026-08-31","total_tickets":5000,"topics":[...]}
+# 3) Quando a consulta responder 303, segue o Location até o relatório
+curl -sL "localhost:8000$STATUS"
+```
+
+Respostas, na ordem:
+
+```
+POST /reports/topics
+  202 Accepted
+  location: /reports/topics/status/02c67d27e988
+  retry-after: 5
+  {"id":"02c67d27e988","state":"pending"}
+
+GET /reports/topics/status/02c67d27e988
+  200 {"state":"running","progress":"2400/5000"}        (pending | running | failed, este com "reason")
+  303 See Other, location: /reports/topics/02c67d27e988  (quando done)
+
+GET /reports/topics/02c67d27e988
+  200 {"start":"2026-08-01","end":"2026-08-31","total_tickets":5000,"topics":[...]}
 ```
 
 Campos adicionais em relação aos contratos sugeridos: o corpo do `202` traz `{"id", "state"}`; o status `failed` traz `reason`. `GET` do resultado antes de `done` responde `409`; id desconhecido, `404`. Medido pela borda: `202` em ~0,07 s; o mês inteiro (34 lotes, até 8 em paralelo) fica pronto em ~45 s. Com os dois providers em `error_500`, a tarefa chega a `failed` com motivo em ~8 s; uma rede de segurança marca como `failed` qualquer tarefa que passe de 300 s.
