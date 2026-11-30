@@ -137,7 +137,26 @@ Isso alimenta a decisão de fallback com modelo fraco (ADR de fallback).
 
 ## Como rodar
 
-_Em construção._
+Pré-requisitos: Docker com Compose v2 e Python 3.12+ no host (para testes e métrica).
+
+### Subir o ambiente
+
+```bash
+cp .env.example .env
+docker compose up -d --build --wait
+curl -s localhost:8000/health
+```
+
+### Testes de caracterização
+
+Exercitam as 4 features pela borda (`localhost:8000`) e fixam o corpo das respostas da v1-coupled (inclusive um erro de entrada por feature). Antes de rodar, a suíte chama `POST localhost:8090/admin/reset`.
+
+```bash
+pip install -r tests/requirements.txt
+pytest tests/characterization -q
+```
+
+URLs alternativas: variáveis `HELPDESK_URL` e `PROVIDER_URL`. A suíte leva cerca de 1 min (a sugestão da F2 e o relatório de 2 dias da F3 são as chamadas mais longas).
 
 ## Métrica
 
