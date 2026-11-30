@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from datetime import date
 from typing import Protocol
 
@@ -13,6 +14,14 @@ class LLMGateway(Protocol):
         """Executa a tarefa na capacidade lógica e devolve o texto gerado.
 
         Levanta GatewayUnavailable se o gateway não conseguir responder em `timeout` segundos.
+        """
+        ...
+
+    def stream(self, capability: str, task: str, content: str, timeout: float) -> Iterator[str]:
+        """Executa a tarefa entregando o texto aos poucos, trecho a trecho.
+
+        Levanta GatewayUnavailable antes do primeiro trecho (nenhum destino respondeu) ou
+        durante a iteração (a geração foi interrompida no meio).
         """
         ...
 

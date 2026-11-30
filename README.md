@@ -156,7 +156,17 @@ pip install -r tests/requirements.txt
 pytest tests/characterization -q
 ```
 
-URLs alternativas: variáveis `HELPDESK_URL` e `PROVIDER_URL`. A suíte leva cerca de 1 min (a sugestão da F2 e o relatório de 2 dias da F3 são as chamadas mais longas).
+URLs alternativas: variáveis `HELPDESK_URL` e `PROVIDER_URL`. A suíte leva cerca de 1 min (a sugestão da F2 e o relatório de 2 dias da F3 são as chamadas mais longas). Na main, os testes da F2 e da F3 seguem o contrato novo (streaming e assíncrono) e verificam que o texto e o relatório são os mesmos gravados na v1; nas tags `v1-coupled` e `v2-decoupled`, a suíte fixa o contrato antigo.
+
+### Testes de aceitação (main)
+
+Requisitos de experiência e cenários de falha, pela borda, provocando falhas no provider e conferindo `/admin/calls` (tempos de F1/F2/F3, `midstream_error`, timeout do primário, fallback técnico, sem large, providers fora do ar):
+
+```bash
+pytest tests/acceptance -v     # ~3 min
+```
+
+Rode as duas suítes em comandos separados (cada pasta tem o seu `conftest.py`).
 
 ### Métrica de acoplamento
 
@@ -231,7 +241,7 @@ A aplicação conhece **só os nomes lógicos** (coluna 1); o resto vive em [gat
 | `helpdesk-topics` | F3 relatório | `claude-fake-large` (anthropic) | `gpt-fake-large` (openai) | **Aceita**: `claude-fake-mini` | primário 2, fallback técnico 2, fraco 2 (timeout: 1 por destino), por lote |
 | `helpdesk-extract` | F4 extrair | `gpt-fake-large` (openai) | `claude-fake-large` (anthropic) | **Não aceita** (falha explícita) | primário 2, fallback técnico 2 (timeout: 1 por destino) |
 
-Timeouts por tentativa no gateway: 5 s (classify, extract), 25 s (suggest sem streaming, topics por lote). Timeout da chamada da aplicação ao gateway: 13 s em F1 e F4 (síncronas, respondem ou falham em até 15 s).
+Timeouts por tentativa no gateway: 5 s (classify, extract), 5 s até o primeiro trecho no streaming da sugestão (`stream_timeout`), 15 s por lote de topics. Timeout da chamada da aplicação ao gateway: 13 s em F1 e F4 (síncronas, respondem ou falham em até 15 s), 10 s de espera por trecho na F2, 50 s por lote na F3.
 
 Evidência (`/admin/calls`, pela borda), com `openai/gpt-fake-large` em `error_500`, F1: `gpt-fake-large 500`, `gpt-fake-large 500` (+1,2 s de backoff), `claude-fake-large 200`; resposta `200` em 3,8 s. Com o primário em `timeout`: `gpt-fake-large` (pendurado, abandonado aos 5 s), `claude-fake-large 200`; resposta `200` em 6,6 s. Com `error_429`: 2 tentativas respeitando `Retry-After: 2`, depois `claude-fake-large 200`; `200` em 6,3 s.
 
@@ -242,15 +252,82 @@ O que acontece quando **não há modelo large disponível** (`gpt-fake-large` e 
 | Feature | Comportamento | Resposta | Evidência em `/admin/calls` |
 |---|---|---|---|
 | F1 classificar | Responde com o mini (saída de classify idêntica à do large) | `200` com `{"ticket_id","category","priority"}` | 2× `gpt-fake-large 500`, 2× `claude-fake-large 500`, `gpt-fake-mini 200` |
-| F2 sugerir | Responde com o mini (texto mais curto: ~1.100 contra ~2.450 caracteres; o atendente revisa antes de enviar) | `200` com a sugestão do mini | 2× `claude-fake-large 500`, 2× `gpt-fake-large 500`, `claude-fake-mini 200` |
-| F3 relatório | Usa o mini nos lotes (saída de topics idêntica à do large) | relatório completo | por lote: 2× `claude-fake-large 500`, 2× `gpt-fake-large 500`, `claude-fake-mini 200` |
+| F2 sugerir | Responde com o mini (texto mais curto: ~1.100 contra ~2.450 caracteres; o atendente revisa antes de enviar) | `200` `text/event-stream` com a sugestão do mini, terminando em `event: end` | 2× `claude-fake-large 500`, 2× `gpt-fake-large 500`, `claude-fake-mini 200` |
+| F3 relatório | Usa o mini nos lotes (saída de topics idêntica à do large) | `202`, depois status `303`, relatório completo | por lote: 2× `claude-fake-large 500`, 2× `gpt-fake-large 500`, `claude-fake-mini 200` |
 | F4 extrair | **Falha explicitamente**: o mini troca o número do pedido pelo da nota fiscal, e o resultado alimenta trocas automáticas sem revisão humana | `503` `{"detail": "A capacidade helpdesk-extract está indisponível (gateway respondeu 500)"}` | 2× `gpt-fake-large 500`, 2× `claude-fake-large 500`, **nenhuma** chamada a mini |
 
-Com os **dois providers inteiros** em `error_500` (sem nenhum destino), F1 e F4 respondem `503` com motivo (F1 em ~8 s, depois de 2 tentativas em cada um dos 3 destinos).
+Com os **dois providers inteiros** em `error_500` (sem nenhum destino): F1, F2 e F4 respondem `503` com motivo (F1 em ~8 s, depois de 2 tentativas em cada um dos 3 destinos; a F2 falha antes do primeiro trecho, então ainda devolve `503` JSON e não um stream); a F3 chega a `failed` com motivo na URL de status.
 
 ## Fluxos
 
-_Em construção._
+Decisões e justificativas no [ADR de execução](docs/adr/). Todos os comandos são pela borda (`localhost:8000`).
+
+| Feature | Modo | Como consumir |
+|---|---|---|
+| F1 classificar | Síncrono | `POST`, resultado no corpo (`200`), em até 3 s; `503` com motivo se nenhum destino responder |
+| F2 sugerir | Streaming (SSE) | `POST`, `200 text/event-stream`: eventos `data: {"chunk"}`, depois `event: end`; erro no meio vira `event: error` |
+| F3 relatório | Asynchronous Request-Reply | `POST` → `202` + `Location` + `Retry-After`; consultar a URL de status até `303`; seguir para o resultado |
+| F4 extrair | Síncrono | `POST`, resultado no corpo (`200`); `503` com motivo se nenhum large responder (sem mini) |
+
+### F1: síncrono
+
+```bash
+curl -s -X POST localhost:8000/tickets/classification -H "Content-Type: application/json" \
+  -d '{"ticket_id": "TK-00042", "text": "Meu pedido #481516 não chegou e já passou do prazo, urgente"}'
+# 200 {"ticket_id":"TK-00042","category":"delivery","priority":"high"}
+```
+
+### F2: streaming (SSE)
+
+```bash
+curl -N -X POST localhost:8000/tickets/reply-suggestion -H "Content-Type: application/json" \
+  -d '{"ticket_id": "TK-00042", "text": "Meu pedido #481516 não chegou e já passou do prazo, urgente"}'
+```
+
+```
+data: {"chunk": "Olá!"}
+data: {"chunk": " Sin"}
+...
+event: end
+data: {"ticket_id": "TK-00042"}
+```
+
+Falha no meio da geração (status `200` já enviado): o stream termina com
+
+```
+event: error
+data: {"ticket_id": "TK-00042", "message": "A geração foi interrompida"}
+```
+
+A aplicação espera o primeiro trecho antes de responder: se nenhum destino do gateway responder, devolve `503` JSON com motivo (não um stream vazio). O header `X-Accel-Buffering: no` faz a borda (nginx) repassar cada trecho sem acumular. Medido pela borda: primeiro trecho em ~0,8 s, texto completo em ~16 s.
+
+### F3: Asynchronous Request-Reply
+
+```bash
+curl -si -X POST localhost:8000/reports/topics -H "Content-Type: application/json" \
+  -d '{"start": "2026-08-01", "end": "2026-08-31"}'
+# HTTP/1.1 202 Accepted
+# location: /reports/topics/status/02c67d27e988
+# retry-after: 5
+# {"id":"02c67d27e988","state":"pending"}
+
+curl -si localhost:8000/reports/topics/status/02c67d27e988
+# 200 {"state":"running","progress":"2400/5000"}         (pending | running | failed, este com "reason")
+# 303 See Other, location: /reports/topics/02c67d27e988   (quando done)
+
+curl -s localhost:8000/reports/topics/02c67d27e988
+# 200 {"start":"2026-08-01","end":"2026-08-31","total_tickets":5000,"topics":[...]}
+```
+
+Campos adicionais em relação aos contratos sugeridos: o corpo do `202` traz `{"id", "state"}`; o status `failed` traz `reason`. `GET` do resultado antes de `done` responde `409`; id desconhecido, `404`. Medido pela borda: `202` em ~0,07 s; o mês inteiro (34 lotes, até 8 em paralelo) fica pronto em ~45 s. Com os dois providers em `error_500`, a tarefa chega a `failed` com motivo em ~8 s; uma rede de segurança marca como `failed` qualquer tarefa que passe de 300 s.
+
+### F4: síncrono
+
+```bash
+curl -s -X POST localhost:8000/tickets/extraction -H "Content-Type: application/json" \
+  -d '{"ticket_id": "TK-00002", "text": "Tenho aqui a nota fiscal 530720. O produto veio quebrado na caixa, pedido #605065."}'
+# 200 {"ticket_id":"TK-00002","order_number":"#605065","product":null}
+```
 
 ## Troca de modelo
 

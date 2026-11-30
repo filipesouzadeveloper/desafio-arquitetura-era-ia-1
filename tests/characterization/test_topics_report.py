@@ -1,17 +1,31 @@
-"""F3 — POST /reports/topics (na v1: síncrono, JSON).
+"""F3 — POST /reports/topics.
 
-Usa 2 dias (274 tickets, 2 lotes de chamada) para caber nos 30 s da borda:
-o mês inteiro termina em 504 na v1 (ver "Diagnóstico da v1" no README).
+Contrato da main: Asynchronous Request-Reply (202 + Location; status 200/303; resultado).
+O relatório final é o mesmo que a v1 devolvia de forma síncrona (snapshot gravado na
+v1-coupled). Nas tags v1-coupled e v2-decoupled, este arquivo fixa o contrato antigo.
 """
+import time
+
 from conftest import snapshot, validation_errors
 
 
 def test_relatorio_de_dois_dias(client):
     r = client.post("/reports/topics", json={"start": "2026-08-01", "end": "2026-08-02"})
+    assert r.status_code == 202
+    location = r.headers["location"]
 
-    assert r.status_code == 200
-    assert r.headers["content-type"] == "application/json"
-    body = r.json()
+    deadline = time.monotonic() + 60
+    status = client.get(location)
+    while status.status_code == 200 and time.monotonic() < deadline:
+        assert status.json()["state"] in ("pending", "running")
+        time.sleep(1)
+        status = client.get(location)
+    assert status.status_code == 303
+
+    result = client.get(status.headers["location"])
+    assert result.status_code == 200
+    assert result.headers["content-type"] == "application/json"
+    body = result.json()
     assert body == snapshot("topics_2026-08-01_2026-08-02.json")
     assert body["total_tickets"] == 274
     assert sum(t["count"] for t in body["topics"]) == 274

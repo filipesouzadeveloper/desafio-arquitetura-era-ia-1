@@ -50,7 +50,8 @@ model_list:
   - model_name: helpdesk-extract-alt
     litellm_params: {<<: *claude-large, timeout: 5}
 
-  # F2 sugerir: saída longa (~16 s no large sem streaming). Mini aceito (texto mais curto).
+  # F2 sugerir: saída longa, entregue em streaming. stream_timeout: espera máxima pelo 1o trecho
+  # (o large leva ~0,8 s); passou disso, troca de destino. Mini aceito (texto mais curto).
   - model_name: helpdesk-suggest
     litellm_params: {<<: *claude-large, timeout: 25, stream_timeout: 5}
   - model_name: helpdesk-suggest-alt
@@ -59,12 +60,13 @@ model_list:
     litellm_params: {<<: *claude-mini, timeout: 25, stream_timeout: 5}
 
   # F3 temas: lote de 150 tickets (~10 s no large). Mini aceito (saída idêntica).
+  # 3 destinos x 15 s cabem no limite de 50 s por lote da aplicação.
   - model_name: helpdesk-topics
-    litellm_params: {<<: *claude-large, timeout: 25}
+    litellm_params: {<<: *claude-large, timeout: 15}
   - model_name: helpdesk-topics-alt
-    litellm_params: {<<: *gpt-large, timeout: 25}
+    litellm_params: {<<: *gpt-large, timeout: 15}
   - model_name: helpdesk-topics-weak
-    litellm_params: {<<: *claude-mini, timeout: 25}
+    litellm_params: {<<: *claude-mini, timeout: 15}
 
 router_settings:
   # Fallback em ordem: primário -> equivalente no outro provider -> mini (se permitido).
