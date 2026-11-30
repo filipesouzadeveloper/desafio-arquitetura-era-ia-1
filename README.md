@@ -158,9 +158,49 @@ pytest tests/characterization -q
 
 URLs alternativas: variáveis `HELPDESK_URL` e `PROVIDER_URL`. A suíte leva cerca de 1 min (a sugestão da F2 e o relatório de 2 dias da F3 são as chamadas mais longas).
 
+### Métrica de acoplamento
+
+`metrics/coupling.py` recebe a pasta `app/helpdesk/` de qualquer checkout e um nome, e grava `metrics/results/<nome>.csv` (`component,ca,ce,i,a,d`) e `metrics/results/<nome>.png` (A × I com a Main Sequence). Só usa a biblioteca padrão para medir (`ast`); o matplotlib é só para o gráfico.
+
+```bash
+pip install -r metrics/requirements.txt
+
+# versão atual (working tree)
+python metrics/coupling.py app/helpdesk main
+
+# uma tag: o script da branch atual sobre um checkout da tag
+git worktree add ../v1 v1-coupled
+python metrics/coupling.py ../v1/app/helpdesk v1-coupled
+git worktree remove ../v1
+```
+
 ## Métrica
 
-_Em construção._
+Régua fixa (requisito 3): componente = cada `.py` de `app/helpdesk/` (subpastas inclusive, sem `__init__.py`), nomeado pelo caminho com pontos; dependência = import relativo ou absoluto que resolve para outro componente; Ca/Ce = componentes que importam este / que este importa; I = Ce/(Ce+Ca) (0 se ambos zero); A = classes que herdam de `typing.Protocol`/`abc.ABC` ÷ total de classes (0 sem classes); D = |A + I − 1|; 2 casas.
+
+### v1-coupled
+
+![A × I — v1-coupled](metrics/results/v1-coupled.png)
+
+| component | Ca | Ce | I | A | D |
+|---|---|---|---|---|---|
+| classification | 1 | 3 | 0.75 | 0.00 | 0.25 |
+| config | 6 | 0 | 0.00 | 0.00 | **1.00** |
+| extraction | 1 | 3 | 0.75 | 0.00 | 0.25 |
+| llm | 4 | 1 | 0.20 | 0.00 | **0.80** |
+| main | 0 | 5 | 1.00 | 0.00 | 0.00 |
+| report | 1 | 4 | 0.80 | 0.00 | 0.20 |
+| schemas | 5 | 0 | 0.00 | 0.00 | **1.00** |
+| suggestion | 1 | 3 | 0.75 | 0.00 | 0.25 |
+| tickets | 1 | 1 | 0.50 | 0.00 | 0.50 |
+
+Leitura: **nenhum componente tem abstração** (A = 0 em todos), então todo o sistema está no eixo horizontal. Três componentes caem na zona de dor (A < 0,5, I < 0,5, D ≥ 0,5):
+
+- `llm` (I = 0,20, D = 0,80): é o componente que **conversa com os providers**. Concentra o que é mais volátil (SDKs, formatos de API, credenciais, padrões de timeout/retry) e mesmo assim 4 features dependem diretamente dele: qualquer mudança de provider se propaga para elas. É o problema real do diagnóstico.
+- `config` (Ca = 6, D = 1,00): todo mundo importa, e ele guarda **detalhes voláteis** (nome do modelo físico, chaves e URLs dos providers). Trocar um modelo mexe no componente mais estável do sistema: a dor 4 na métrica.
+- `schemas` (Ca = 5, D = 1,00): tipos de valor do contrato HTTP (pydantic), que só mudam quando o contrato muda. Candidato a "estável por natureza", a avaliar no ADR da métrica.
+
+_A leitura comparada de v1-coupled, v2-decoupled e main é completada nas próximas fases._
 
 ## Tabela de capacidades
 
