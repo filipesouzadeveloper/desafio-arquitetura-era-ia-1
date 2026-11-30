@@ -185,10 +185,10 @@ URLs alternativas: variáveis `HELPDESK_URL` e `PROVIDER_URL`. A suíte leva cer
 
 ### Testes de aceitação (main)
 
-Requisitos de experiência e cenários de falha, pela borda, provocando falhas no provider e conferindo `/admin/calls` (tempos de F1/F2/F3, `midstream_error`, timeout do primário, fallback técnico, sem large, providers fora do ar):
+Requisitos de experiência e cenários de falha, pela borda, provocando falhas no provider e conferindo `/admin/calls` (tempos de F1/F2/F3, `midstream_error`, timeout do primário, fallback técnico e sem large nas 4 features, providers fora do ar):
 
 ```bash
-pytest tests/acceptance -v     # ~3 min
+pytest tests/acceptance -v     # ~3,5 min
 ```
 
 Rode as duas suítes em comandos separados (cada pasta tem o seu `conftest.py`).

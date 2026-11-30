@@ -60,6 +60,7 @@ Opção 3.
 
 - Melhor: nenhuma feature depende da paciência da borda; o tempo percebido da F2 caiu de ~16 s para ~0,8 s; o relatório do mês passou de "nunca chega" para ~45 s, sem gastar tokens depois de um 504.
 - Pior: o contrato de F2 e F3 mudou (evolução deliberada, depois da tag `v2-decoupled`; clientes precisam consumir SSE e fazer polling). A F3 passou a ter estado (tarefas em memória) e concorrência a controlar.
+- Desistir não cancela tudo: quando a F3 vai para `failed`, os lotes que ainda não começaram são cancelados, mas os que já estavam em andamento (no máximo 8, o limite de paralelismo) terminam suas tentativas no gateway. O custo desperdiçado fica limitado a essas chamadas; interromper uma chamada em andamento está fora de escopo.
 - Passa a ser necessário vigiar: a concorrência da F3 (8 chamadas simultâneas ao gateway por relatório) e o crescimento do registro de tarefas em memória.
 
 ## Evidência

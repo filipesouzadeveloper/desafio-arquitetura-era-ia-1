@@ -26,6 +26,18 @@ class Provider:
             body = {"provider": provider, "mode": mode} | ({"model": model} if model else {})
             httpx.post(f"{PROVIDER_URL}/admin/failures", json=body, timeout=10).raise_for_status()
 
+    def wait_idle(self, stable_seconds=3, limit_seconds=60):
+        """Espera o registro parar de crescer e não ter chamada em andamento (duration_ms nulo)."""
+        last, stable_since, start = None, time.monotonic(), time.monotonic()
+        while time.monotonic() - start < limit_seconds:
+            calls = self.calls()
+            snapshot = (len(calls), sum(c["duration_ms"] is None for c in calls))
+            if snapshot != last:
+                last, stable_since = snapshot, time.monotonic()
+            elif snapshot[1] == 0 and time.monotonic() - stable_since >= stable_seconds:
+                return
+            time.sleep(0.5)
+
     def calls(self, task=None):
         """Chamadas recebidas, da mais antiga para a mais recente."""
         calls = httpx.get(f"{PROVIDER_URL}/admin/calls?last=500", timeout=10).json()[::-1]

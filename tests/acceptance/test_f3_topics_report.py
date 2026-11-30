@@ -1,7 +1,11 @@
 """F3 assíncrona (Asynchronous Request-Reply)."""
 import time
 
-from conftest import ALL_DOWN, wait_report
+from collections import Counter
+
+from conftest import ALL_DOWN, LARGE_DOWN, wait_report
+
+TWO_DAYS = {"start": "2026-08-01", "end": "2026-08-02"}  # 274 tickets, 2 lotes
 
 
 def request_month(client):
@@ -45,6 +49,41 @@ def test_providers_fora_do_ar_chega_a_failed_com_motivo_em_ate_60s(client, provi
     assert status.json()["state"] == "failed"
     assert status.json()["reason"]
     assert elapsed <= 60
+    # Lotes que já estavam em andamento terminam as tentativas (os não iniciados são
+    # cancelados): espera esvaziar para não contaminar o registro do próximo teste.
+    provider.wait_idle()
+
+
+def report_of(client, period):
+    r = client.post("/reports/topics", json=period)
+    assert r.status_code == 202
+    status, _ = wait_report(client, r.headers["location"], limit_seconds=120)
+    assert status.status_code == 303
+    report = client.get(status.headers["location"])
+    assert report.status_code == 200
+    return report.json()
+
+
+def test_primario_em_500_cada_lote_usa_o_equivalente_do_outro_provider(client, provider):
+    provider.fail(("anthropic", "claude-fake-large", "error_500"))
+
+    body = report_of(client, TWO_DAYS)
+
+    assert body["total_tickets"] == 274
+    # por lote: no máximo 2 tentativas no primário, depois sucesso no outro provider
+    calls = Counter((c["model"], c["status"]) for c in provider.calls("topics"))
+    assert calls == {("claude-fake-large", 500): 4, ("gpt-fake-large", 200): 2}
+
+
+def test_sem_large_o_relatorio_sai_completo_com_o_mini(client, provider):
+    provider.fail(*LARGE_DOWN)
+
+    body = report_of(client, TWO_DAYS)
+
+    assert body["total_tickets"] == 274
+    assert sum(t["count"] for t in body["topics"]) == 274
+    calls = Counter((c["model"], c["status"]) for c in provider.calls("topics"))
+    assert calls == {("claude-fake-large", 500): 4, ("gpt-fake-large", 500): 4, ("claude-fake-mini", 200): 2}
 
 
 def test_relatorio_desconhecido(client, provider):
