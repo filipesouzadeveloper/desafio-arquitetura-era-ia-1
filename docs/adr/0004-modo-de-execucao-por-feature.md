@@ -68,5 +68,6 @@ Testes em [tests/acceptance/](../../tests/acceptance/) (`pytest tests/acceptance
 
 - F1: `200` em ≤ 3 s; com o primário em `timeout`, `200` em ~6,6 s (≤ 15 s).
 - F2: `curl -N` mostra o primeiro trecho em ~0,8 s (total ~16 s, `Content-Type: text/event-stream`); com o primário em `midstream_error`, o stream termina em `event: error` no formato acima.
+- F2, nada acumula no caminho (app → borda): carimbando cada trecho recebido pelo `curl -N`, 608 trechos chegaram com o 1º em 0,89 s, 25% em 4,77 s, 50% em 8,66 s, 75% em 12,55 s e o último em 16,41 s; o maior intervalo entre trechos foi 0,04 s. Com um buffer no caminho (framework, compressão, gateway ou nginx), os trechos chegariam juntos no fim.
 - F3: `202` em ~0,07 s com `Location` e `Retry-After`; `303` em ~45 s; relatório com `total_tickets` 5000 e 34 chamadas `topics` em `/admin/calls`; com os dois providers em `error_500`, `failed` com `reason` em ~8 s.
 - Nenhuma dessas verificações produz 504.

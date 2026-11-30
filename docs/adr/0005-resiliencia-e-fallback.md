@@ -15,7 +15,16 @@ Fallback com modelo fraco é decisão de produto: **uma resposta pior é melhor 
 | classify | sim | **idêntico** (`{"category": "product_defect", "priority": "medium"}`) |
 | topics (150 tickets) | sim | **idêntico** (mesmos temas, contagens e exemplos) |
 | suggest | sim | **pior**: 1.099 contra 2.451 caracteres; mesma abertura e mesmos passos, menos detalhe |
-| extract | sim | **errado**: `{"order_number": "#530720"}` (o número da **nota fiscal**) no lugar de `#605065`; e o mini nunca identifica o produto (`product: null` sempre) |
+| extract | sim | **errado**: `{"order_number": "#530720"}` (o número da **nota fiscal**) no lugar de `#605065` |
+
+Amostra maior, para medir **o quanto** o mini erra (os 200 primeiros tickets de `data/tickets.jsonl`, `gpt-fake-large` × `gpt-fake-mini`, direto no provider):
+
+| Tarefa | Mini comparado ao large (200 tickets) |
+|---|---|
+| classify | **200/200 idênticos** |
+| extract | **60/200 (30%) com algum campo errado**: 31 (16%) com `order_number` diferente (pega o primeiro número de 6 dígitos, que pode ser a nota fiscal) e **37 de 37 produtos perdidos** (`product: null` sempre) |
+
+Exemplos medidos: `TK-00002` (large `#605065`, mini `#530720`, a nota fiscal), `TK-00015` (large `#972600`, mini `#197527`, a nota fiscal), `TK-00310` (large `air fryer`, mini `null`), `TK-00040` (large `smartwatch`, mini `null`).
 
 ## Opções consideradas
 
@@ -44,7 +53,7 @@ Ordem: primário → large do outro provider → mini (só onde permitido).
 
 #### F1 Classificar: **aceita o mini**
 
-Evidência: a saída de classify do mini é **idêntica** à do large. Quem consome é o cliente esperando a confirmação na abertura do ticket; responder com o mini não piora nada e evita uma falha visível. Sem large: `200` com a classificação (`gpt-fake-mini`).
+Evidência: a saída de classify do mini é **idêntica** à do large (200/200 na amostra). Quem consome é o cliente esperando a confirmação na abertura do ticket; responder com o mini não piora nada e evita uma falha visível. Sem large: `200` com a classificação (`gpt-fake-mini`).
 
 #### F2 Sugerir: **aceita o mini**
 
@@ -56,7 +65,7 @@ Evidência: a saída de topics do mini é **idêntica** à do large (mesmos tema
 
 #### F4 Extrair: **não aceita o mini, falha explicitamente**
 
-Evidência: o mini **erra o campo que importa**. Num ticket com nota fiscal, devolve o número da nota (`#530720`) como número do pedido (`#605065` é o certo), e nunca identifica o produto. O formato continua válido (`#` + 6 dígitos), então a validação da aplicação **não** pegaria o erro. Quem consome é uma automação de troca e devolução **sem revisão humana**: um pedido errado vira troca errada, que custa frete, estoque e cliente. Uma resposta pior é **pior** que nenhuma. Sem large: `503` com `{"detail": "A capacidade helpdesk-extract está indisponível (gateway respondeu 500)"}`, e a automação pode tentar de novo depois ou encaminhar para um humano.
+Evidência: o mini **erra os campos que importam** em **30% dos tickets** da amostra. Num ticket com nota fiscal, devolve o número da nota (`#530720`) como número do pedido (`#605065` é o certo), o que aconteceu em 16% da amostra; e perdeu o produto em todos os 37 tickets que citavam um. O formato continua válido (`#` + 6 dígitos), então a validação da aplicação **não** pegaria o erro. Quem consome é uma automação de troca e devolução **sem revisão humana**: um pedido errado vira troca errada, que custa frete, estoque e cliente. Uma resposta pior é **pior** que nenhuma. Sem large: `503` com `{"detail": "A capacidade helpdesk-extract está indisponível (gateway respondeu 500)"}`, e a automação pode tentar de novo depois ou encaminhar para um humano.
 
 ## Consequências
 

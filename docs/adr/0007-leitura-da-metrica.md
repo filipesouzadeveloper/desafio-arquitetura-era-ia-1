@@ -31,6 +31,7 @@ Opção 2, com o script [metrics/coupling.py](../../metrics/coupling.py) aplican
 ### Não são exceção (e não precisaram ser)
 
 - **`adapters.gateway`** (o componente que chama o gateway) e **as features** (`classification`, `suggestion`, `extraction`, `report`) estão fora da zona de dor pela estrutura, não por exceção.
+- **`adapters.tickets_file`**, para registro: está fora da zona (I = 0,50, D = 0,50) porque importa `ports` para herdar explicitamente de `TicketSource` (ADR [0008](0008-portas-e-adaptadores.md)). Como `TicketSource` é um `typing.Protocol`, essa herança seria opcional: sem ela, o componente ficaria com Ce = 0 e **cairia na zona de dor** (I = 0, D = 1). A herança foi mantida pelo motivo do ADR 0008 (declara a implementação de forma verificável, e o `adapters.gateway` faz o mesmo, já que precisa de `ports` também por `GatewayUnavailable`), **não** para mover o ponto no gráfico. Mesmo que caísse na zona, não seria dor real: é um detalhe concreto que **só o ponto de composição conhece** (Ca = 1), então uma mudança nele não se propaga para nenhuma feature, que é justamente o que a zona de dor tenta apontar.
 - **`config`** foi avaliado e **rejeitado** como exceção no piloto ([docs/refactoring-plan.md](../refactoring-plan.md), Revisão 1): era um singleton global de parâmetros de implantação, não um tipo de valor, e declará-lo estável esconderia exatamente a dependência escondida que a métrica apontou. Foi removido (os parâmetros passaram a ser injetados pelo ponto de composição).
 
 ### Leitura das três medições

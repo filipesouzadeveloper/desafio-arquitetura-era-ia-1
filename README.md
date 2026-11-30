@@ -137,7 +137,16 @@ Mesma entrada (ticket `TK-00002`, que cita a nota fiscal 530720 e o pedido #6050
 | extract | sim | **não**: `#530720`, a nota fiscal, no lugar de `#605065` | 1,1 s / 0,4 s |
 | topics (150 tickets) | sim | sim, idêntico | 9,8 s / 2,7 s |
 
-Isso alimenta a decisão de fallback com modelo fraco (ADR de fallback).
+Amostra maior, para medir **o quanto** o mini erra (os 200 primeiros tickets de `data/tickets.jsonl`, `gpt-fake-large` × `gpt-fake-mini`, direto no provider):
+
+| Tarefa | Mini comparado ao large (200 tickets) |
+|---|---|
+| classify | **200/200 idênticos** |
+| extract | **60/200 (30%) com algum campo errado**: 31 (16%) com `order_number` diferente (pega o primeiro número de 6 dígitos, que pode ser a nota fiscal) e **37 de 37 produtos perdidos** (`product: null` sempre) |
+
+Exemplos medidos: `TK-00002` (large `#605065`, mini `#530720`, a nota fiscal), `TK-00015` (large `#972600`, mini `#197527`, a nota fiscal), `TK-00310` (large `air fryer`, mini `null`), `TK-00040` (large `smartwatch`, mini `null`).
+
+Isso alimenta a decisão de fallback com modelo fraco ([ADR 0005](docs/adr/0005-resiliencia-e-fallback.md)).
 
 ## Como rodar
 
@@ -283,7 +292,7 @@ O que acontece quando **não há modelo large disponível** (`gpt-fake-large` e 
 | F1 classificar | Responde com o mini (saída de classify idêntica à do large) | `200` com `{"ticket_id","category","priority"}` | 2× `gpt-fake-large 500`, 2× `claude-fake-large 500`, `gpt-fake-mini 200` |
 | F2 sugerir | Responde com o mini (texto mais curto: ~1.100 contra ~2.450 caracteres; o atendente revisa antes de enviar) | `200` `text/event-stream` com a sugestão do mini, terminando em `event: end` | 2× `claude-fake-large 500`, 2× `gpt-fake-large 500`, `claude-fake-mini 200` |
 | F3 relatório | Usa o mini nos lotes (saída de topics idêntica à do large) | `202`, depois status `303`, relatório completo | por lote: 2× `claude-fake-large 500`, 2× `gpt-fake-large 500`, `claude-fake-mini 200` |
-| F4 extrair | **Falha explicitamente**: o mini troca o número do pedido pelo da nota fiscal, e o resultado alimenta trocas automáticas sem revisão humana | `503` `{"detail": "A capacidade helpdesk-extract está indisponível (gateway respondeu 500)"}` | 2× `gpt-fake-large 500`, 2× `claude-fake-large 500`, **nenhuma** chamada a mini |
+| F4 extrair | **Falha explicitamente**: o mini erra 30% das extrações (16% com o número da nota fiscal no lugar do pedido, 100% dos produtos perdidos, numa amostra de 200 tickets), e o resultado alimenta trocas automáticas sem revisão humana | `503` `{"detail": "A capacidade helpdesk-extract está indisponível (gateway respondeu 500)"}` | 2× `gpt-fake-large 500`, 2× `claude-fake-large 500`, **nenhuma** chamada a mini |
 
 Com os **dois providers inteiros** em `error_500` (sem nenhum destino): F1, F2 e F4 respondem `503` com motivo (F1 em ~8 s, depois de 2 tentativas em cada um dos 3 destinos; a F2 falha antes do primeiro trecho, então ainda devolve `503` JSON e não um stream); a F3 chega a `failed` com motivo na URL de status.
 
@@ -328,7 +337,7 @@ event: error
 data: {"ticket_id": "TK-00042", "message": "A geração foi interrompida"}
 ```
 
-A aplicação espera o primeiro trecho antes de responder: se nenhum destino do gateway responder, devolve `503` JSON com motivo (não um stream vazio). O header `X-Accel-Buffering: no` faz a borda (nginx) repassar cada trecho sem acumular. Medido pela borda: primeiro trecho em ~0,8 s, texto completo em ~16 s.
+A aplicação espera o primeiro trecho antes de responder: se nenhum destino do gateway responder, devolve `503` JSON com motivo (não um stream vazio). O header `X-Accel-Buffering: no` faz a borda (nginx) repassar cada trecho sem acumular. Medido pela borda com `curl -N`: 608 trechos, o primeiro em ~0,9 s, metade em ~8,7 s e o último em ~16,4 s, com no máximo 0,04 s entre dois trechos (chegam aos poucos, não em bloco).
 
 ### F3: Asynchronous Request-Reply
 
