@@ -1,2 +1,4 @@
 # Scripts executados dentro de containers Linux precisam de LF, mesmo em checkout no Windows.
 *.sh text eol=lf
+# Resultados da métrica: LF em qualquer checkout, para comparar byte a byte com a saída do script.
+*.csv text eol=lf
