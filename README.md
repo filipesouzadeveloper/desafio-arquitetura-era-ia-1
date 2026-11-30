@@ -200,7 +200,25 @@ Leitura: **nenhum componente tem abstração** (A = 0 em todos), então todo o s
 - `config` (Ca = 6, D = 1,00): todo mundo importa, e ele guarda **detalhes voláteis** (nome do modelo físico, chaves e URLs dos providers). Trocar um modelo mexe no componente mais estável do sistema: a dor 4 na métrica.
 - `schemas` (Ca = 5, D = 1,00): tipos de valor do contrato HTTP (pydantic), que só mudam quando o contrato muda. Candidato a "estável por natureza", a avaliar no ADR da métrica.
 
-_A leitura comparada de v1-coupled, v2-decoupled e main é completada nas próximas fases._
+### v2-decoupled
+
+![A × I — v2-decoupled](metrics/results/v2-decoupled.png)
+
+| component | Ca | Ce | I | A | D |
+|---|---|---|---|---|---|
+| adapters.gateway | 1 | 1 | 0.50 | 0.00 | 0.50 |
+| adapters.tickets_file | 1 | 1 | 0.50 | 0.00 | 0.50 |
+| classification | 1 | 2 | 0.67 | 0.00 | 0.33 |
+| extraction | 1 | 2 | 0.67 | 0.00 | 0.33 |
+| main | 0 | 7 | 1.00 | 0.00 | 0.00 |
+| ports | 6 | 0 | 0.00 | 1.00 | 0.00 |
+| report | 1 | 2 | 0.67 | 0.00 | 0.33 |
+| schemas | 5 | 0 | 0.00 | 0.00 | 1.00 |
+| suggestion | 1 | 2 | 0.67 | 0.00 | 0.33 |
+
+Leitura: `llm` (D = 0,80) se dividiu em **`ports`**, o contrato abstrato e estável no topo da Main Sequence (A = 1, I = 0), e **`adapters.gateway`**, o detalhe concreto que só a composição conhece (Ca = 1). `config` (D = 1,00) **deixou de existir**: o ambiente é lido no ponto de composição e cada componente recebe o que precisa por injeção (ver as revisões em [docs/refactoring-plan.md](docs/refactoring-plan.md)). As features perderam o acoplamento com provider e configuração (Ce = 2: `ports` e `schemas`). Resta `schemas` na zona de dor, a ser declarado como estável por natureza no ADR da métrica.
+
+_A leitura da main é completada nas próximas fases._
 
 ## Tabela de capacidades
 

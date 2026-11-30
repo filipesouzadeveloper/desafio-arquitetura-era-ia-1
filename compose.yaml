@@ -15,9 +15,61 @@ services:
       app:
         condition: service_healthy
 
+  # AI Gateway: único ponto que conhece providers, modelos físicos e suas chaves.
+  gateway:
+    image: ghcr.io/berriai/litellm:v1.102.1
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://litellm:${GATEWAY_DB_PASSWORD}@gateway-db:5432/litellm
+    volumes:
+      - ./gateway/config.yaml:/app/config.yaml:ro
+    ports:
+      - "4000:4000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness')"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+      start_period: 10s
+    depends_on:
+      gateway-db:
+        condition: service_healthy
+      provider-fake:
+        condition: service_healthy
+
+  # Banco do gateway: exigido pelo LiteLLM para virtual keys, orçamentos e limites.
+  gateway-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_PASSWORD: ${GATEWAY_DB_PASSWORD}
+      POSTGRES_DB: litellm
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm -d litellm"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Cria as virtual keys sem passo manual e termina.
+  gateway-init:
+    image: curlimages/curl:8.11.1
+    entrypoint: ["sh", "/init-keys.sh"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
+      HELPDESK_APP_KEY: ${HELPDESK_APP_KEY}
+    volumes:
+      - ./gateway/init-keys.sh:/init-keys.sh:ro
+    depends_on:
+      gateway:
+        condition: service_healthy
+
   app:
     build: ./app
-    env_file: .env
+    # Sem env_file: a aplicação não recebe as chaves dos providers, só a do gateway.
+    environment:
+      GATEWAY_URL: http://gateway:4000
+      GATEWAY_API_KEY: ${HELPDESK_APP_KEY}
     volumes:
       - ./data:/data:ro
     healthcheck:
@@ -26,5 +78,5 @@ services:
       timeout: 3s
       retries: 20
     depends_on:
-      provider-fake:
-        condition: service_healthy
+      gateway-init:
+        condition: service_completed_successfully

@@ -158,7 +158,7 @@ def plot(rows: list[dict], title: str, path: Path) -> None:
         in_pain = a < 0.5 and i < 0.5 and abs(a + i - 1) >= 0.5
         ax.scatter([i], [a], s=70, color="#d9534f" if in_pain else "#337ab7", zorder=3)
         # pontos vizinhos alternam o rótulo entre acima e abaixo para não sobrepor
-        below = (not below) if previous and abs(previous[0] - i) < 0.12 and abs(previous[1] - a) < 0.12 else False
+        below = (not below) if previous and abs(previous[0] - i) < 0.2 and abs(previous[1] - a) < 0.2 else False
         ax.annotate("\n".join(sorted(names)), (i, a), textcoords="offset points",
                     xytext=(6, -8 if below else 6), va="top" if below else "bottom", fontsize=8)
         previous = (i, a)

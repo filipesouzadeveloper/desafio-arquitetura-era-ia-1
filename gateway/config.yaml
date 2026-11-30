@@ -1,0 +1,34 @@
+# AI Gateway (LiteLLM Proxy). A aplicação só conhece os nomes lógicos (model_name);
+# o modelo físico, o provider e a credencial de cada capacidade vivem aqui.
+#
+# Trocar o modelo físico de uma capacidade: altere `litellm_params.model` (e, se mudar
+# de provider, `api_base`/`api_key`) e rode `docker compose restart gateway`.
+
+model_list:
+  - model_name: helpdesk-classify
+    litellm_params:
+      model: openai/gpt-fake-large
+      api_base: http://provider-fake:8090/openai/v1
+      api_key: os.environ/FAKE_OPENAI_KEY
+
+  - model_name: helpdesk-extract
+    litellm_params:
+      model: openai/gpt-fake-large
+      api_base: http://provider-fake:8090/openai/v1
+      api_key: os.environ/FAKE_OPENAI_KEY
+
+  - model_name: helpdesk-suggest
+    litellm_params:
+      model: anthropic/claude-fake-large
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+
+  - model_name: helpdesk-topics
+    litellm_params:
+      model: anthropic/claude-fake-large
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
